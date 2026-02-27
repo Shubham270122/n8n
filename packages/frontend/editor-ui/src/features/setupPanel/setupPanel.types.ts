@@ -17,7 +17,22 @@ export interface TriggerSetupState {
 	isComplete: boolean;
 }
 
-/** Discriminated union for the setup card list */
-export type SetupCardItem =
-	| { type: 'trigger'; state: TriggerSetupState }
-	| { type: 'credential'; state: CredentialTypeSetupState };
+/** Per-node setup card — handles parameter-only, credential-only, or both */
+export interface NodeSetupState {
+	node: INodeUi;
+	parameterIssues: Record<string, string[]>;
+	isTrigger: boolean;
+	isComplete: boolean;
+
+	// Credential fields — present when the node requires credentials
+	credentialType?: string;
+	credentialDisplayName?: string;
+	selectedCredentialId?: string;
+	issues?: string[];
+	showCredentialPicker?: boolean;
+	/** All nodes that use this credential type (for "Used in X nodes" hint) */
+	allNodesUsingCredential?: INodeUi[];
+}
+
+/** Unified setup card item — all cards use NodeSetupState */
+export type SetupCardItem = { state: NodeSetupState };

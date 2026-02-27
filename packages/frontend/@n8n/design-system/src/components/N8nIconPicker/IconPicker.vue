@@ -3,40 +3,36 @@
 // eslint-disable import-x/no-extraneous-dependencies
 import { onClickOutside } from '@vueuse/core';
 import { isEmojiSupported } from 'is-emoji-supported';
-import { ref, computed, nextTick } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 
-import { ALL_ICON_PICKER_ICONS } from './constants';
-import type { IconOrEmoji } from './types';
 import { useI18n } from '../../composables/useI18n';
 import N8nButton from '../N8nButton';
 import N8nIcon from '../N8nIcon';
+import { vSvgContent } from '../N8nIcon/svgContentDirective';
 import N8nIconButton from '../N8nIconButton';
 import N8nInput from '../N8nInput';
 import N8nTabs from '../N8nTabs';
 import N8nTooltip from '../N8nTooltip';
+import type { EmojiSection } from './emojiData';
+import IconColorPicker from './IconColorPicker.vue';
+import { ICON_PICKER_BLOCKLIST } from './iconPickerBlocklist';
+import type { LucideIcon } from './lucideIconData';
+import SkinTonePicker from './SkinTonePicker.vue';
+import type { IconOrEmoji } from './types';
+import { useIconPickerSearch } from './useIconPickerSearch';
+
+import IconShuffle from '~icons/lucide/shuffle';
 
 /**
- * Simple n8n icon picker component with support for font icons and emojis.
- * In order to keep this component as dependency-free as possible, it only renders externally provided font icons.
- * Emojis are rendered from `emojiRanges` array with searchable metadata from emojibase-data.
+ * Icon picker with support for all Lucide icons and emojis.
+ * Data is prefetched on hover over the trigger button and cached for instant popup open.
+ * Icons render as raw SVGs sourced from @iconify/json (via unplugin-icons ecosystem).
+ * Search metadata (keywords, categories) comes from a generated data file.
+ * Emojis use emojibase-data with categories and skin tone support.
  */
 defineOptions({ name: 'N8nIconPicker' });
 
-// Create a searchable mapping of emojis to their metadata
-const emojiMetadataMap = ref<
-	'loading' | Map<string, { label: string; tags: string[]; hexcode: string }>
->();
-
-const emojiRanges = [
-	[0x1f600, 0x1f64f], // Emoticons
-	[0x1f300, 0x1f5ff], // Symbols & Pictographs
-	[0x1f680, 0x1f6ff], // Transport & Map Symbols
-	[0x2600, 0x26ff], // Miscellaneous Symbols
-	[0x2700, 0x27bf], // Dingbats
-	[0x1f900, 0x1f9ff], // Supplemental Symbols
-	[0x1f1e6, 0x1f1ff], // Regional Indicator Symbols
-	[0x1f400, 0x1f4ff], // Additional pictographs
-];
+const SKIN_TONE_STORAGE_KEY = 'n8n-emoji-skin-tone';
 
 type Props = {
 	buttonTooltip: string;
@@ -52,19 +48,60 @@ const props = withDefaults(defineProps<Props>(), {
 
 const model = defineModel<IconOrEmoji>({ default: { type: 'icon', value: 'smile' } });
 
-const emojis = computed(() => {
-	const emojisArray: string[] = [];
-	emojiRanges.forEach(([start, end]) => {
-		for (let i = start; i <= end; i++) {
-			const emoji = String.fromCodePoint(i);
-			if (isEmojiSupported(emoji)) {
-				emojisArray.push(emoji);
-			}
-		}
-	});
-	return emojisArray;
+// --- Lazy-loaded data ---
+const lucideData = ref<Record<string, LucideIcon> | null>(null);
+const rawEmojiSections = ref<EmojiSection[]>([]);
+const dataLoaded = ref(false);
+const dataLoading = ref(false);
+
+// Filter emoji sections for browser support (cached)
+const supportedEmojiSections = computed<EmojiSection[]>(() => {
+	return rawEmojiSections.value
+		.map((section) => ({
+			...section,
+			emojis: section.emojis.filter((e) => isEmojiSupported(e.u)),
+		}))
+		.filter((section) => section.emojis.length > 0);
 });
 
+// Filter out blocklisted icons that are used in n8n navigation/settings UI
+const availableLucideData = computed<Record<string, LucideIcon> | null>(() => {
+	if (!lucideData.value) return null;
+	return Object.fromEntries(
+		Object.entries(lucideData.value).filter(([name]) => !ICON_PICKER_BLOCKLIST.has(name)),
+	);
+});
+
+async function loadData() {
+	if (dataLoaded.value || dataLoading.value) return;
+	dataLoading.value = true;
+	try {
+		const [metaMod, iconifyMod, emojiMod] = await Promise.all([
+			import('./lucideIconData'),
+			import('@iconify/json/json/lucide.json'),
+			import('./emojiData'),
+		]);
+
+		const meta = metaMod.lucideIcons;
+		const iconifyIcons: Record<string, { body: string }> =
+			iconifyMod.default?.icons ?? iconifyMod.icons;
+		const merged: Record<string, LucideIcon> = {};
+		for (const [name, m] of Object.entries(meta)) {
+			const body = iconifyIcons[name]?.body;
+			if (body) {
+				merged[name] = { body, keywords: m.keywords, categories: m.categories };
+			}
+		}
+
+		lucideData.value = merged;
+		rawEmojiSections.value = emojiMod.emojiSections;
+		dataLoaded.value = true;
+	} finally {
+		dataLoading.value = false;
+	}
+}
+
+// --- UI state ---
 const popupVisible = ref(false);
 const tabs: Array<{ value: string; label: string }> = [
 	{ value: 'icons', label: t('iconPicker.tabs.icons') },
@@ -72,111 +109,106 @@ const tabs: Array<{ value: string; label: string }> = [
 ];
 const selectedTab = ref<string>(tabs[0].value);
 const searchQuery = ref('');
+const selectedCategory = ref<string | null>(null);
+const selectedColor = ref<string | undefined>(
+	model.value.type === 'icon' ? model.value.color : undefined,
+);
+const selectedSkinTone = ref<number>(
+	parseInt(localStorage.getItem(SKIN_TONE_STORAGE_KEY) ?? '0', 10) || 0,
+);
 
 const container = ref<HTMLDivElement>();
-const searchInput = ref<InstanceType<typeof N8nInput>>();
-
-const filteredIcons = computed(() => {
-	if (!searchQuery.value) {
-		return ALL_ICON_PICKER_ICONS;
-	}
-	const query = searchQuery.value.toLowerCase();
-	return ALL_ICON_PICKER_ICONS.filter((icon) => icon.toLowerCase().includes(query));
-});
-
-const filteredEmojis = computed(() => {
-	if (!searchQuery.value) {
-		return emojis.value;
-	}
-
-	const query = searchQuery.value.toLowerCase();
-	return emojis.value.filter((emoji) => {
-		const metadata =
-			emojiMetadataMap.value === 'loading' ? undefined : emojiMetadataMap.value?.get(emoji);
-
-		if (!metadata) {
-			return false;
-		}
-
-		// Search in label and tags
-		return (
-			metadata.label.toLowerCase().includes(query) ||
-			metadata.tags.some((tag) => tag.toLowerCase().includes(query))
-		);
-	});
-});
-
-const searchResults = computed(() => [
-	...filteredIcons.value.map<IconOrEmoji>((value) => ({ type: 'icon', value })),
-	...filteredEmojis.value.map<IconOrEmoji>((value) => ({ type: 'emoji', value })),
-]);
+const searchInputRef = ref<InstanceType<typeof N8nInput>>();
+const colorPickerRef = ref<InstanceType<typeof IconColorPicker>>();
+const skinTonePickerRef = ref<InstanceType<typeof SkinTonePicker>>();
 
 onClickOutside(container, () => {
 	popupVisible.value = false;
 });
 
-function selectIcon(value: IconOrEmoji) {
+// --- Search ---
+const { filteredIcons, filteredIconSections, filteredEmojiSections, debouncedQuery } =
+	useIconPickerSearch(
+		availableLucideData,
+		supportedEmojiSections,
+		searchQuery,
+		selectedCategory,
+		selectedSkinTone,
+	);
+
+// Show flat search results when a query is active, categorized sections otherwise
+const isSearching = computed(() => debouncedQuery.value.trim().length > 0);
+
+// --- Actions ---
+const selectIcon = (value: IconOrEmoji) => {
 	model.value = value;
 	popupVisible.value = false;
-}
+};
 
-function selectRandom() {
-	if (searchResults.value.length === 0) {
-		return;
-	}
-
-	model.value = searchResults.value[Math.floor(Math.random() * searchResults.value.length)];
-}
-
-function togglePopup() {
-	void loadEmojiMetadataMap();
+const togglePopup = async () => {
 	popupVisible.value = !popupVisible.value;
 	if (popupVisible.value) {
-		selectedTab.value = tabs[0].value;
+		selectedTab.value = model.value.type === 'emoji' ? 'emojis' : 'icons';
 		searchQuery.value = '';
-		// Focus the search input after the popup is rendered
-		void nextTick(() => {
-			searchInput.value?.focus();
-		});
+		selectedCategory.value = null;
+		// Initialize color from current model value
+		selectedColor.value = model.value.type === 'icon' ? model.value.color : undefined;
+		// Load data on first open
+		await loadData();
+		await nextTick();
+		focusSearchInput();
 	}
+};
+
+function focusSearchInput() {
+	searchInputRef.value?.focus();
 }
 
-async function loadEmojiMetadataMap() {
-	if (emojiMetadataMap.value) {
-		return;
-	}
+// Persist skin tone preference
+watch(selectedSkinTone, (tone) => {
+	localStorage.setItem(SKIN_TONE_STORAGE_KEY, String(tone));
+});
 
-	emojiMetadataMap.value = 'loading';
+// Re-focus search input on tab switch
+watch(selectedTab, async () => {
+	await nextTick();
+	focusSearchInput();
+});
 
-	const emojibaseData = await import('emojibase-data/en/compact.json');
+// --- Random selection ---
+const selectRandomIcon = () => {
+	if (!availableLucideData.value) return;
+	const entries = Object.keys(availableLucideData.value);
+	if (entries.length === 0) return;
+	const name = entries[Math.floor(Math.random() * entries.length)];
+	selectIcon({ type: 'icon', value: name, color: selectedColor.value });
+};
 
-	emojiMetadataMap.value = new Map(
-		emojibaseData.default.map((emoji) => [
-			emoji.unicode,
-			{
-				label: emoji.label,
-				tags: emoji.tags || [],
-				hexcode: emoji.hexcode,
-			},
-		]),
-	);
+const selectRandomEmoji = () => {
+	const allEmojis = supportedEmojiSections.value.flatMap((section) => section.emojis);
+	if (allEmojis.length === 0) return;
+	const emoji = allEmojis[Math.floor(Math.random() * allEmojis.length)];
+	const tone = selectedSkinTone.value;
+	const display = tone > 0 && emoji.s ? emoji.s[tone - 1] : emoji.u;
+	selectIcon({ type: 'emoji', value: display });
+};
+
+// Humanize icon name for display
+function humanizeIconName(name: string): string {
+	return name.replace(/-/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
 }
 </script>
 
 <template>
 	<div
 		ref="container"
-		:class="{
-			[$style.container]: true,
-			[$style.isReadOnly]: isReadOnly,
-			[$style[props.buttonSize]]: true,
-		}"
+		:class="{ [$style.container]: true, [$style.isReadOnly]: isReadOnly }"
 		:aria-expanded="popupVisible"
 		role="button"
 		aria-haspopup="true"
 	>
-		<div :class="$style['icon-picker-button']">
-			<N8nTooltip placement="right" data-test-id="icon-picker-tooltip" :disabled="isReadOnly">
+		<div :class="$style['icon-picker-button']" @pointerenter="loadData">
+			<N8nTooltip placement="top" data-test-id="icon-picker-tooltip" :disabled="isReadOnly">
 				<template #content>
 					{{ props.buttonTooltip ?? t('iconPicker.button.defaultToolTip') }}
 				</template>
@@ -190,6 +222,9 @@ async function loadEmojiMetadataMap() {
 					variant="subtle"
 					:aria-label="props.buttonTooltip ?? t('iconPicker.button.defaultToolTip')"
 					data-test-id="icon-picker-button"
+					:style="
+						model.type === 'icon' && model.color ? { color: `var(${model.color})` } : undefined
+					"
 					@click="togglePopup"
 				/>
 				<N8nButton
@@ -208,71 +243,178 @@ async function loadEmojiMetadataMap() {
 			</N8nTooltip>
 		</div>
 		<div v-if="popupVisible" :class="$style.popup" data-test-id="icon-picker-popup">
-			<div :class="$style.search">
-				<N8nInput
-					ref="searchInput"
-					v-model="searchQuery"
-					:placeholder="t('iconPicker.search.placeholder')"
-					:clearable="true"
-					size="small"
-					data-test-id="icon-picker-search"
-					@input="loadEmojiMetadataMap"
-				>
-					<template #prefix>
-						<N8nIcon icon="search" :size="16" />
-					</template>
-				</N8nInput>
-				<N8nButton icon="refresh-cw" size="small" type="secondary" @click="selectRandom">{{
-					t('iconPicker.random')
-				}}</N8nButton>
-			</div>
-			<div v-if="!searchQuery" :class="$style.tabs">
+			<div :class="$style.tabs">
 				<N8nTabs v-model="selectedTab" :options="tabs" data-test-id="icon-picker-tabs" />
 			</div>
-			<div :class="$style.content">
-				<template v-if="searchQuery">
-					<template v-for="(iconOrEmoji, index) in searchResults" :key="index">
-						<N8nIcon
-							v-if="iconOrEmoji.type === 'icon'"
-							:icon="iconOrEmoji.value"
-							:class="$style.icon"
-							:size="24"
-							data-test-id="icon-picker-icon"
-							@click="selectIcon(iconOrEmoji)"
-						/>
-						<span
-							v-else
-							:key="iconOrEmoji.value"
-							:class="$style.emoji"
-							data-test-id="icon-picker-emoji"
-							@click="selectIcon(iconOrEmoji)"
-						>
-							{{ iconOrEmoji.value }}
-						</span>
+
+			<!-- Search row -->
+			<div :class="$style.searchRow">
+				<N8nInput
+					ref="searchInputRef"
+					v-model="searchQuery"
+					:placeholder="t('iconPicker.search.placeholder')"
+					clearable
+					size="small"
+					data-test-id="icon-picker-search"
+				>
+					<template #prefix>
+						<N8nIcon icon="search" :size="14" />
 					</template>
-				</template>
-				<template v-else-if="selectedTab === 'icons'">
-					<N8nIcon
-						v-for="icon in ALL_ICON_PICKER_ICONS"
-						:key="icon"
-						:icon="icon"
-						:class="$style.icon"
-						:size="24"
-						data-test-id="icon-picker-icon"
-						@click="selectIcon({ type: 'icon', value: icon })"
+				</N8nInput>
+				<N8nTooltip
+					v-if="selectedTab === 'icons'"
+					placement="top"
+					:disabled="colorPickerRef?.isOpen"
+					:teleported="false"
+				>
+					<template #content>
+						{{ t('iconPicker.colorPicker.selectColor') }}
+					</template>
+					<IconColorPicker
+						ref="colorPickerRef"
+						v-model="selectedColor"
+						data-test-id="icon-color-picker"
 					/>
-				</template>
-				<template v-else>
-					<span
-						v-for="emoji in emojis"
-						:key="emoji"
-						:class="$style.emoji"
-						data-test-id="icon-picker-emoji"
-						@click="selectIcon({ type: 'emoji', value: emoji })"
+				</N8nTooltip>
+				<N8nTooltip
+					v-if="selectedTab === 'emojis'"
+					placement="top"
+					:disabled="skinTonePickerRef?.isOpen"
+					:teleported="false"
+				>
+					<template #content>
+						{{ t('iconPicker.skinTone.selectSkinTone') }}
+					</template>
+					<SkinTonePicker ref="skinTonePickerRef" v-model="selectedSkinTone" />
+				</N8nTooltip>
+				<N8nTooltip placement="top" :teleported="false">
+					<template #content>
+						{{
+							selectedTab === 'icons' ? t('iconPicker.random.icon') : t('iconPicker.random.emoji')
+						}}
+					</template>
+					<N8nButton
+						:class="$style.shuffleButton"
+						variant="outline"
+						size="medium"
+						icon-only
+						:aria-label="
+							selectedTab === 'icons' ? t('iconPicker.random.icon') : t('iconPicker.random.emoji')
+						"
+						data-test-id="icon-picker-random"
+						@click="selectedTab === 'icons' ? selectRandomIcon() : selectRandomEmoji()"
 					>
-						{{ emoji }}
-					</span>
+						<IconShuffle :class="$style.shuffleIcon" />
+					</N8nButton>
+				</N8nTooltip>
+			</div>
+
+			<!-- Loading state -->
+			<div v-if="dataLoading" :class="$style.loadingState" data-test-id="icon-picker-loading">
+				{{ t('iconPicker.loading') }}
+			</div>
+
+			<!-- Icons tab -->
+			<div v-else-if="selectedTab === 'icons' && dataLoaded" :class="$style.content">
+				<!-- Search active: flat filtered grid (no section headers) -->
+				<template v-if="isSearching">
+					<div v-if="filteredIcons.length > 0" :class="$style.iconGrid">
+						<svg
+							v-for="[name, icon] in filteredIcons"
+							:key="name"
+							xmlns="http://www.w3.org/2000/svg"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							:class="$style.icon"
+							:style="selectedColor ? { color: `var(${selectedColor})` } : undefined"
+							data-test-id="icon-picker-icon"
+							:title="humanizeIconName(name)"
+							:aria-label="humanizeIconName(name)"
+							role="button"
+							@click="selectIcon({ type: 'icon', value: name, color: selectedColor })"
+							v-svg-content="icon.body"
+						/>
+					</div>
+					<div v-else :class="$style.emptyState" data-test-id="icon-picker-no-results">
+						{{ t('iconPicker.search.noResults') }}
+					</div>
 				</template>
+				<!-- Browse mode: icons grouped by category with section headers -->
+				<template v-else>
+					<template v-if="filteredIconSections.length > 0">
+						<div
+							v-for="section in filteredIconSections"
+							:key="section.key"
+							:class="$style.iconSection"
+							role="group"
+							:aria-labelledby="`icon-section-${section.key}`"
+						>
+							<div :id="`icon-section-${section.key}`" :class="$style.sectionHeader">
+								{{ t(section.labelKey) }}
+							</div>
+							<div :class="$style.iconGrid">
+								<svg
+									v-for="[name, icon] in section.icons"
+									:key="name"
+									xmlns="http://www.w3.org/2000/svg"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									:class="$style.icon"
+									:style="selectedColor ? { color: `var(${selectedColor})` } : undefined"
+									data-test-id="icon-picker-icon"
+									:title="humanizeIconName(name)"
+									:aria-label="humanizeIconName(name)"
+									role="button"
+									@click="selectIcon({ type: 'icon', value: name, color: selectedColor })"
+									v-svg-content="icon.body"
+								/>
+							</div>
+						</div>
+					</template>
+					<div v-else :class="$style.emptyState" data-test-id="icon-picker-no-results">
+						{{ t('iconPicker.search.noResults') }}
+					</div>
+				</template>
+			</div>
+
+			<!-- Emojis tab -->
+			<div v-else-if="selectedTab === 'emojis' && dataLoaded" :class="$style.content">
+				<template v-if="filteredEmojiSections.length > 0">
+					<div
+						v-for="section in filteredEmojiSections"
+						:key="section.key"
+						:class="$style.emojiSection"
+						role="group"
+						:aria-labelledby="`emoji-section-${section.key}`"
+					>
+						<div :id="`emoji-section-${section.key}`" :class="$style.sectionHeader">
+							{{ t(section.labelKey) }}
+						</div>
+						<div :class="$style.emojiGrid">
+							<span
+								v-for="emoji in section.emojis"
+								:key="emoji.u"
+								:class="$style.emoji"
+								data-test-id="icon-picker-emoji"
+								role="button"
+								:title="emoji.l"
+								:aria-label="emoji.l"
+								@click="selectIcon({ type: 'emoji', value: emoji.display })"
+							>
+								{{ emoji.display }}
+							</span>
+						</div>
+					</div>
+				</template>
+				<div v-else :class="$style.emptyState" data-test-id="icon-picker-no-results">
+					{{ t('iconPicker.search.noResults') }}
+				</div>
 			</div>
 		</div>
 	</div>
@@ -281,6 +423,7 @@ async function loadEmojiMetadataMap() {
 <style module lang="scss">
 .container {
 	position: relative;
+	width: fit-content;
 }
 
 .icon-button,
@@ -291,30 +434,24 @@ async function loadEmojiMetadataMap() {
 	}
 }
 
-.icon-button svg {
-	width: 20px;
-	height: 20px;
-
-	.small & {
-		width: 18px;
-		height: 18px;
+.icon-button {
+	svg {
+		width: var(--spacing--md);
+		height: var(--spacing--md);
+		stroke-width: 1.5;
 	}
 }
 
 .emoji-button {
 	padding: 0;
-	font-size: 24px;
-
-	.small & {
-		font-size: 18px;
-	}
+	font-size: var(--font-size--xl);
 }
 
 .popup {
 	position: absolute;
 	z-index: 9999;
-	width: 426px;
-	max-height: 300px;
+	width: 296px;
+	max-height: 400px;
 	display: flex;
 	flex-direction: column;
 	margin-top: var(--spacing--4xs);
@@ -323,22 +460,35 @@ async function loadEmojiMetadataMap() {
 	border: var(--border);
 	border-color: var(--color--foreground--shade-1);
 
-	.search {
+	.tabs {
 		padding: var(--spacing--2xs);
 		padding-bottom: var(--spacing--2xs);
-		display: flex;
-		gap: var(--spacing--4xs);
 	}
 
-	.tabs {
-		padding: 0 var(--spacing--2xs) var(--spacing--5xs);
+	.searchRow {
+		display: flex;
+		align-items: center;
+		gap: var(--spacing--4xs);
+		padding: 0 var(--spacing--2xs) var(--spacing--2xs);
+
+		> :first-child {
+			flex: 1;
+			min-width: 0;
+		}
 	}
 
 	.content {
 		display: flex;
-		flex-wrap: wrap;
-		padding: var(--spacing--2xs);
+		flex-direction: column;
+		padding: 0 var(--spacing--2xs) var(--spacing--2xs);
 		overflow-y: auto;
+		max-height: 280px;
+	}
+
+	.iconGrid,
+	.emojiGrid {
+		display: grid;
+		grid-template-columns: repeat(10, 1fr);
 	}
 
 	.icon,
@@ -353,7 +503,11 @@ async function loadEmojiMetadataMap() {
 	}
 
 	.icon {
+		width: var(--spacing--md);
+		height: var(--spacing--md);
+		box-sizing: content-box;
 		color: var(--color--text--tint-1);
+		stroke-width: 1.5;
 
 		&:hover {
 			color: var(--color--text--shade-1);
@@ -361,9 +515,56 @@ async function loadEmojiMetadataMap() {
 	}
 
 	.emoji {
+		font-size: var(--font-size--xl);
+		line-height: 1;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: var(--icon-picker--emoji-cell-size, 28px);
+		height: var(--icon-picker--emoji-cell-size, 28px);
+		overflow: hidden;
 		font-family:
 			'Segoe UI Emoji', 'Segoe UI Symbol', 'Segoe UI', 'Apple Color Emoji', 'Twemoji Mozilla',
 			'Noto Color Emoji', 'Android Emoji', sans-serif;
+	}
+
+	.iconSection,
+	.emojiSection {
+		margin-bottom: var(--spacing--2xs);
+	}
+
+	.sectionHeader {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		padding: var(--spacing--4xs) 0;
+		font-size: var(--font-size--2xs);
+		font-weight: var(--font-weight--bold);
+		color: var(--color--text--tint-1);
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		background-color: var(--color--background--light-3);
+	}
+
+	.shuffleButton {
+		flex-shrink: 0;
+	}
+
+	.shuffleIcon {
+		width: var(--spacing--sm);
+		height: var(--spacing--sm);
+		color: var(--color--text--tint-1);
+		stroke-width: 1.5;
+	}
+
+	.loadingState,
+	.emptyState {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: var(--spacing--xl);
+		color: var(--color--text--tint-2);
+		font-size: var(--font-size--sm);
 	}
 }
 </style>

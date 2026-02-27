@@ -983,7 +983,7 @@ export function useWorkflowHelpers() {
 			name: null,
 			description: null,
 		});
-		ws.setWorkflowScopes(workflowData.scopes);
+		ws.setWorkflowMetadata(workflowData.meta);
 
 		if ('activeVersion' in workflowData) {
 			workflowsStore.setWorkflowActiveVersion(workflowData.activeVersion ?? null);
@@ -1036,6 +1036,7 @@ export function useWorkflowHelpers() {
 		if (workflowData.checksum) {
 			workflowDocumentStore.setChecksum(workflowData.checksum);
 		}
+		workflowDocumentStore.setScopes(workflowData.scopes ?? []);
 		workflowDocumentStore.setMeta(workflowData.meta);
 		tagsStore.upsertTags(tags);
 

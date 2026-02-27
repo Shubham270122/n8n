@@ -45,6 +45,7 @@ import {
 import { RESPONSE_ERROR_MESSAGES } from './constants';
 import { DynamicCredentialsProxy } from './credentials/dynamic-credentials-proxy';
 import { CredentialNotFoundError } from './errors/credential-not-found.error';
+import { CredentialResolutionError } from './modules/dynamic-credentials.ee/errors/credential-resolution.error';
 import { CacheService } from './services/cache/cache.service';
 
 import { CredentialTypes } from '@/credential-types';
@@ -350,6 +351,32 @@ export class CredentialsHelper extends ICredentialsHelper {
 		raw?: boolean,
 		expressionResolveValues?: ICredentialsExpressionResolveValues,
 	): Promise<ICredentialDataDecryptedObject> {
+		const result = await this.getDecryptedWithResolutionInfo(
+			additionalData,
+			nodeCredentials,
+			type,
+			mode,
+			executeData,
+			raw,
+			expressionResolveValues,
+		);
+		return result.data;
+	}
+
+	async getDecryptedWithResolutionInfo(
+		additionalData: IWorkflowExecuteAdditionalData,
+		nodeCredentials: INodeCredentialsDetails,
+		type: string,
+		mode: WorkflowExecuteMode,
+		executeData?: IExecuteData,
+		raw?: boolean,
+		expressionResolveValues?: ICredentialsExpressionResolveValues,
+	): Promise<{
+		data: ICredentialDataDecryptedObject;
+		resolvedDynamically: boolean;
+		credentialId: string;
+		credentialName: string;
+	}> {
 		const credentialsEntity = await this.getCredentialsEntity(nodeCredentials, type);
 		const credentials = new Credentials(
 			{ id: credentialsEntity.id, name: credentialsEntity.name },
@@ -357,14 +384,11 @@ export class CredentialsHelper extends ICredentialsHelper {
 			credentialsEntity.data,
 		);
 		let decryptedDataOriginal = credentials.getData();
+		let resolvedDynamically = false;
 
 		// Check if credential can use external secrets for expression resolution
 		const canUseExternalSecrets = await this.credentialCanUseExternalSecrets(nodeCredentials);
 
-		/**
-		 * We skip dynamic credentials resolution when no credentials context is present.
-		 * This helps workflow developers to run workflows with static credentials.
-		 */
 		if (additionalData.executionContext?.credentials !== undefined) {
 			// Resolve dynamic credentials if configured (EE feature)
 			decryptedDataOriginal = await this.dynamicCredentialsProxy.resolveIfNeeded(
@@ -381,21 +405,39 @@ export class CredentialsHelper extends ICredentialsHelper {
 				additionalData.workflowSettings,
 				canUseExternalSecrets,
 			);
+			resolvedDynamically = credentialsEntity.isResolvable;
+		} else if (
+			credentialsEntity.isResolvable &&
+			mode !== 'manual' &&
+			additionalData.executionContext !== undefined
+		) {
+			// Dynamic credentials must be resolved in non-manual executions.
+			// If an execution context exists but has no credentials, the trigger
+			// is not configured with context establishment hooks to extract identity.
+			throw new CredentialResolutionError(
+				`Cannot resolve dynamic credential "${credentialsEntity.name}" — no execution context available. Dynamic credentials require a trigger with context establishment hooks configured.`,
+			);
 		}
 
-		if (raw === true) {
-			return decryptedDataOriginal;
+		let data = decryptedDataOriginal;
+		if (raw !== true) {
+			data = await this.applyDefaultsAndOverwrites(
+				additionalData,
+				decryptedDataOriginal,
+				type,
+				mode,
+				canUseExternalSecrets,
+				executeData,
+				expressionResolveValues,
+			);
 		}
 
-		return await this.applyDefaultsAndOverwrites(
-			additionalData,
-			decryptedDataOriginal,
-			type,
-			mode,
-			canUseExternalSecrets,
-			executeData,
-			expressionResolveValues,
-		);
+		return {
+			data,
+			resolvedDynamically,
+			credentialId: credentialsEntity.id,
+			credentialName: credentialsEntity.name,
+		};
 	}
 
 	/**

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeMount, watch } from 'vue';
+import { computed, onBeforeMount, ref, watch } from 'vue';
 
 import { getAppNameFromCredType } from '@/app/utils/nodeTypesUtils';
 import type {
@@ -101,6 +101,23 @@ const chatPanelStore = useChatPanelStore();
 const i18n = useI18n();
 const telemetry = useTelemetry();
 const { isQuickConnectEnabled, getQuickConnectOption } = useQuickConnect();
+
+const pendingDynamicToggle = ref<boolean | null>(null);
+
+function onDynamicCredentialsToggle(newValue: boolean) {
+	pendingDynamicToggle.value = newValue;
+}
+
+function confirmDynamicCredentialsToggle() {
+	if (pendingDynamicToggle.value !== null) {
+		emit('update:isResolvable', pendingDynamicToggle.value);
+		pendingDynamicToggle.value = null;
+	}
+}
+
+function cancelDynamicCredentialsToggle() {
+	pendingDynamicToggle.value = null;
+}
 
 onBeforeMount(async () => {
 	uiStore.activeCredentialType = props.credentialType.name;
@@ -402,8 +419,9 @@ watch(showOAuthSuccessBanner, (newValue, oldValue) => {
 					<div :class="$style.dynamicCredentialsRow">
 						<ElSwitch
 							:model-value="isResolvable"
+							:disabled="pendingDynamicToggle !== null"
 							data-test-id="dynamic-credentials-toggle"
-							@update:model-value="(val) => $emit('update:isResolvable', Boolean(val))"
+							@update:model-value="(val) => onDynamicCredentialsToggle(Boolean(val))"
 						/>
 						<N8nText size="small">
 							{{ i18n.baseText('credentialEdit.credentialConfig.dynamicCredentials.title') }}
@@ -417,6 +435,51 @@ watch(showOAuthSuccessBanner, (newValue, oldValue) => {
 							<N8nIcon icon="circle-help" size="small" color="text-light" />
 						</N8nTooltip>
 					</div>
+					<N8nCallout
+						v-if="pendingDynamicToggle !== null"
+						:theme="pendingDynamicToggle ? 'info' : 'warning'"
+						:class="$style.dynamicCredentialsNotice"
+						data-test-id="dynamic-credentials-confirm-callout"
+					>
+						{{
+							i18n.baseText(
+								pendingDynamicToggle
+									? 'credentialEdit.credentialConfig.dynamicCredentials.confirm.enableMessage'
+									: 'credentialEdit.credentialConfig.dynamicCredentials.confirm.disableMessage',
+							)
+						}}
+						<div :class="$style.dynamicCredentialsConfirmActions">
+							<N8nLink
+								size="small"
+								data-test-id="dynamic-credentials-confirm-cancel"
+								@click="cancelDynamicCredentialsToggle"
+							>
+								{{
+									i18n.baseText('credentialEdit.credentialConfig.dynamicCredentials.confirm.cancel')
+								}}
+							</N8nLink>
+							<N8nLink
+								size="small"
+								:bold="true"
+								data-test-id="dynamic-credentials-confirm-confirm"
+								@click="confirmDynamicCredentialsToggle"
+							>
+								{{
+									i18n.baseText(
+										'credentialEdit.credentialConfig.dynamicCredentials.confirm.confirm',
+									)
+								}}
+							</N8nLink>
+						</div>
+					</N8nCallout>
+					<N8nInfoTip
+						v-else-if="isResolvable"
+						:bold="false"
+						:class="$style.dynamicCredentialsNotice"
+						data-test-id="dynamic-credentials-notice"
+					>
+						{{ i18n.baseText('credentialEdit.credentialConfig.dynamicCredentials.notice') }}
+					</N8nInfoTip>
 				</div>
 
 				<template v-if="canWrite">
@@ -549,6 +612,12 @@ watch(showOAuthSuccessBanner, (newValue, oldValue) => {
 
 .dynamicCredentialsNotice {
 	margin-top: var(--spacing--xs);
+}
+
+.dynamicCredentialsConfirmActions {
+	display: flex;
+	gap: var(--spacing--sm);
+	margin-top: var(--spacing--2xs);
 }
 
 .docsCallout {

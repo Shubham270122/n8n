@@ -23,6 +23,8 @@ import {
 	showMethodImpactHelp,
 	showRulesHelp,
 	showTcrHelp,
+	showDiscoverHelp,
+	showOrchestrateHelp,
 } from './cli/index.js';
 import { setConfig, getConfig, defineConfig, type JanitorConfig } from './config.js';
 import {
@@ -58,6 +60,16 @@ import {
 	formatMethodUsageIndexJSON,
 } from './core/method-usage-analyzer.js';
 import { createProject } from './core/project-loader.js';
+import { orchestrate } from './core/orchestrator.js';
+import {
+	formatOrchestrationJSON,
+	formatOrchestrationConsole,
+} from './core/orchestrator-formatter.js';
+import {
+	TestDiscoveryAnalyzer,
+	formatDiscoveryJSON,
+	formatDiscoveryConsole,
+} from './core/test-discovery-analyzer.js';
 import { toJSON, toConsole, printFixResults } from './core/reporter.js';
 import { TcrExecutor, formatTcrResultConsole, formatTcrResultJSON } from './core/tcr-executor.js';
 import { createDefaultRunner } from './index.js';
@@ -402,6 +414,114 @@ function runRules(options: CliOptions): void {
 	}
 }
 
+function runDiscover(options: CliOptions): void {
+	const config = getConfig();
+	const { project } = createProject(config.rootDir);
+	const analyzer = new TestDiscoveryAnalyzer(project);
+	const report = analyzer.discover();
+
+	if (options.json) {
+		console.log(formatDiscoveryJSON(report));
+	} else {
+		formatDiscoveryConsole(report, options.verbose);
+	}
+}
+
+async function runOrchestrate(options: CliOptions): Promise<void> {
+	const config = getConfig();
+
+	if (!options.shards || options.shards < 1) {
+		console.error('Error: --shards=<N> is required (N >= 1)');
+		process.exit(1);
+	}
+
+	// Discover and filter specs
+	const { project } = createProject(config.rootDir);
+	const discoveryAnalyzer = new TestDiscoveryAnalyzer(project);
+	const report = discoveryAnalyzer.discover();
+
+	let specs = config.orchestration.specFilter
+		? report.specs.filter((s) => s.path.startsWith(config.orchestration.specFilter!))
+		: report.specs;
+
+	// Impact filtering: only include specs affected by changed files
+	if (options.impact) {
+		let changedFiles = options.files ?? [];
+
+		if (changedFiles.length === 0) {
+			const { getChangedFiles } = await import('./utils/git-operations.js');
+			changedFiles = getChangedFiles({
+				scopeDir: config.rootDir,
+				extensions: ['.ts'],
+				targetBranch: options.baseRef,
+			});
+		}
+
+		if (changedFiles.length === 0) {
+			console.error('Impact: No changed files detected. Returning empty orchestration.');
+			specs = [];
+		} else {
+			const impactAnalyzer = new ImpactAnalyzer(project);
+			const impactResult = impactAnalyzer.analyze(changedFiles);
+			const affectedSet = new Set(impactResult.affectedTests);
+			const totalBefore = specs.length;
+			specs = specs.filter((s) => affectedSet.has(s.path));
+			console.error(
+				`Impact: ${specs.length}/${totalBefore} specs affected by ${changedFiles.length} changed files`,
+			);
+		}
+	}
+
+	// Load metrics
+	let metrics: Record<string, number> = {};
+	if (config.orchestration.metricsPath) {
+		const metricsPath = path.isAbsolute(config.orchestration.metricsPath)
+			? config.orchestration.metricsPath
+			: path.resolve(config.rootDir, config.orchestration.metricsPath);
+
+		if (fs.existsSync(metricsPath)) {
+			try {
+				const raw = JSON.parse(fs.readFileSync(metricsPath, 'utf-8')) as {
+					specs?: Record<string, { avgDuration?: number }>;
+				};
+				if (raw.specs) {
+					for (const [specPath, data] of Object.entries(raw.specs)) {
+						if (data.avgDuration) {
+							metrics[specPath] = data.avgDuration;
+						}
+					}
+				}
+			} catch (error) {
+				console.error(`Warning: Failed to parse metrics file ${metricsPath}: ${error}`);
+			}
+		} else {
+			console.error(`Warning: Metrics file not found: ${metricsPath}`);
+		}
+	}
+
+	const result = orchestrate(specs, options.shards, metrics, config.orchestration);
+
+	// Single shard mode
+	if (options.shardIndex !== undefined) {
+		if (
+			Number.isNaN(options.shardIndex) ||
+			options.shardIndex < 0 ||
+			options.shardIndex >= options.shards
+		) {
+			console.error(`Error: --shard-index must be between 0 and ${options.shards - 1}`);
+			process.exit(1);
+		}
+		console.log(result.shards[options.shardIndex].specs.join('\n'));
+		return;
+	}
+
+	if (options.json) {
+		console.log(formatOrchestrationJSON(result));
+	} else {
+		formatOrchestrationConsole(result, options.verbose);
+	}
+}
+
 async function main(): Promise<void> {
 	const options = parseArgs();
 
@@ -425,6 +545,12 @@ async function main(): Promise<void> {
 				break;
 			case 'rules':
 				showRulesHelp();
+				break;
+			case 'discover':
+				showDiscoverHelp();
+				break;
+			case 'orchestrate':
+				showOrchestrateHelp();
 				break;
 			default:
 				showHelp();
@@ -465,6 +591,12 @@ async function main(): Promise<void> {
 			break;
 		case 'rules':
 			runRules(options);
+			break;
+		case 'discover':
+			runDiscover(options);
+			break;
+		case 'orchestrate':
+			await runOrchestrate(options);
 			break;
 		default:
 			runAnalyze(options);

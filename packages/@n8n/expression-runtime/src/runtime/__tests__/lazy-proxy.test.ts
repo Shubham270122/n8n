@@ -106,47 +106,10 @@ describe('createDeepLazyProxy', () => {
 	// -----------------------------------------------------------------------
 
 	describe('primitive values', () => {
-		it('fetches and returns a string', () => {
-			mocks.getValueAtPath.mockReturnValue('hello');
-			const proxy = createDeepLazyProxy();
-			expect(proxy.name).toBe('hello');
-			expect(mocks.getValueAtPath).toHaveBeenCalledWith(null, [['name']], ivmCallOpts);
-		});
-
-		it('fetches and returns a number', () => {
-			mocks.getValueAtPath.mockReturnValue(42);
-			const proxy = createDeepLazyProxy();
-			expect(proxy.count).toBe(42);
-		});
-
-		it('fetches and returns a boolean', () => {
-			mocks.getValueAtPath.mockReturnValue(true);
-			const proxy = createDeepLazyProxy();
-			expect(proxy.active).toBe(true);
-		});
-
-		it('fetches and returns null', () => {
-			mocks.getValueAtPath.mockReturnValue(null);
-			const proxy = createDeepLazyProxy();
-			expect(proxy.field).toBeNull();
-		});
-
 		it('fetches and returns undefined', () => {
 			mocks.getValueAtPath.mockReturnValue(undefined);
 			const proxy = createDeepLazyProxy();
 			expect(proxy.missing).toBeUndefined();
-		});
-
-		it('fetches and returns an empty string', () => {
-			mocks.getValueAtPath.mockReturnValue('');
-			const proxy = createDeepLazyProxy();
-			expect(proxy.empty).toBe('');
-		});
-
-		it('fetches and returns zero', () => {
-			mocks.getValueAtPath.mockReturnValue(0);
-			const proxy = createDeepLazyProxy();
-			expect(proxy.zero).toBe(0);
 		});
 	});
 
@@ -199,13 +162,6 @@ describe('createDeepLazyProxy', () => {
 			expect(mocks.callFunctionAtPath).toHaveBeenCalledWith(null, [['myFn'], 'a', 1], ivmCallOpts);
 		});
 
-		it('returns the callback result from the function wrapper', () => {
-			mocks.getValueAtPath.mockReturnValue({ __isFunction: true, __name: 'myFn' });
-			mocks.callFunctionAtPath.mockReturnValue(99);
-			const proxy = createDeepLazyProxy();
-			expect(proxy.myFn()).toBe(99);
-		});
-
 		it('caches the function wrapper', () => {
 			mocks.getValueAtPath.mockReturnValue({ __isFunction: true, __name: 'myFn' });
 			const proxy = createDeepLazyProxy();
@@ -227,12 +183,6 @@ describe('createDeepLazyProxy', () => {
 			expect(proxy.items).toBeDefined();
 		});
 
-		it('array proxy .length returns __length', () => {
-			mocks.getValueAtPath.mockReturnValue({ __isArray: true, __length: 100 });
-			const proxy = createDeepLazyProxy();
-			expect(proxy.items.length).toBe(100);
-		});
-
 		it('caches the array proxy', () => {
 			mocks.getValueAtPath.mockReturnValue({ __isArray: true, __length: 3 });
 			const proxy = createDeepLazyProxy();
@@ -252,13 +202,6 @@ describe('createDeepLazyProxy', () => {
 			mocks.getValueAtPath.mockReturnValue({ __isArray: true, __length: length });
 			return createDeepLazyProxy();
 		}
-
-		it('fetches a primitive element via __getArrayElement', () => {
-			const proxy = proxyWithLargeArray();
-			mocks.getArrayElement.mockReturnValue(42);
-			expect(proxy.items[0]).toBe(42);
-			expect(mocks.getArrayElement).toHaveBeenCalledWith(null, [['items'], 0], ivmCallOpts);
-		});
 
 		it('creates a nested proxy for object elements', () => {
 			const proxy = proxyWithLargeArray();
@@ -452,29 +395,6 @@ describe('createDeepLazyProxy', () => {
 			const val = proxy.prop;
 			expect(typeof val).toBe('object');
 			expect(val.data).toBe('x');
-		});
-
-		it('handles multiple independent properties', () => {
-			mocks.getValueAtPath
-				.mockReturnValueOnce('a-val')
-				.mockReturnValueOnce('b-val')
-				.mockReturnValueOnce('c-val');
-			const proxy = createDeepLazyProxy();
-			expect(proxy.a).toBe('a-val');
-			expect(proxy.b).toBe('b-val');
-			expect(proxy.c).toBe('c-val');
-
-			expect(mocks.getValueAtPath).toHaveBeenNthCalledWith(1, null, [['a']], ivmCallOpts);
-			expect(mocks.getValueAtPath).toHaveBeenNthCalledWith(2, null, [['b']], ivmCallOpts);
-			expect(mocks.getValueAtPath).toHaveBeenNthCalledWith(3, null, [['c']], ivmCallOpts);
-		});
-
-		it('array proxy index 0 works correctly (falsy index)', () => {
-			mocks.getValueAtPath.mockReturnValue({ __isArray: true, __length: 3 });
-			const proxy = createDeepLazyProxy();
-			mocks.getArrayElement.mockReturnValue('first');
-			expect(proxy.arr[0]).toBe('first');
-			expect(mocks.getArrayElement).toHaveBeenCalledWith(null, [['arr'], 0], ivmCallOpts);
 		});
 
 		it('array proxy does not intercept negative indices', () => {

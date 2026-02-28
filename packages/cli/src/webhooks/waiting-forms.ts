@@ -74,7 +74,8 @@ export class WaitingForms extends WaitingWebhooks {
 		req: WaitingWebhookRequest,
 		res: express.Response,
 	): Promise<IWebhookResponseCallbackData> {
-		const { path: executionId, suffix } = req.params;
+		const { path: executionId } = req.params;
+		let { suffix } = req.params;
 
 		this.logReceivedWebhook(req.method, executionId);
 
@@ -84,6 +85,18 @@ export class WaitingForms extends WaitingWebhooks {
 		req.params = {} as WaitingWebhookRequest['params'];
 
 		const execution = await this.getExecution(executionId);
+
+		// Validate token for forms (backwards compat: skip for old executions without resumeToken)
+		if (execution?.data.resumeToken) {
+			const { valid, webhookPath } = this.validateToken(req, execution);
+			if (!valid) {
+				res.status(401).render('form-invalid-token');
+				return { noWebhookResponse: true };
+			}
+			if (!suffix && webhookPath) {
+				suffix = webhookPath;
+			}
+		}
 
 		if (suffix === WAITING_FORMS_EXECUTION_STATUS) {
 			let status: string = execution?.status ?? 'null';
